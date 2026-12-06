@@ -1,0 +1,19 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: openlit-db
+  namespace: openlit
+spec:
+  template:
+    spec:
+      containers:
+        - name: clickhouse
+          volumeMounts:
+            - name: log-retention-config
+              mountPath: /etc/clickhouse-server/config.d/log-retention.xml
+              subPath: log-retention.xml
+              readOnly: true
+      volumes:
+        - name: log-retention-config
+          configMap:
+            name: clickhouse-log-retention

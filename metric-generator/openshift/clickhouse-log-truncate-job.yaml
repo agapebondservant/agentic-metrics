@@ -1,0 +1,28 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: clickhouse-log-truncate
+  namespace: openlit
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: truncate
+          image: clickhouse/clickhouse-server:24.4.1
+          command:
+            - clickhouse-client
+            - --host=openlit-db.openlit.svc.cluster.local
+            - --user=default
+            - --password=OPENLIT
+            - --multiquery
+            - --query
+            - |
+              TRUNCATE TABLE system.trace_log;
+              TRUNCATE TABLE system.asynchronous_metric_log;
+              TRUNCATE TABLE system.metric_log;
+              TRUNCATE TABLE system.query_log;
+              TRUNCATE TABLE system.query_views_log;
+              TRUNCATE TABLE system.part_log;
+              TRUNCATE TABLE system.asynchronous_insert_log;

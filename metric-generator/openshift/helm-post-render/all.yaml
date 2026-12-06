@@ -1,0 +1,381 @@
+---
+# Source: openlit/templates/client.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openlit-otel-config
+  labels:
+    app: openlit
+    helm.sh/chart: openlit-1.24.0
+    app.kubernetes.io/name: openlit
+    app.kubernetes.io/instance: openlit
+    app.kubernetes.io/version: "1.24.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: openlit
+    app.kubernetes.io/component: openlit
+data:
+  otel-collector-config.yaml: |
+    receivers:
+      otlp:
+        protocols:
+          grpc:
+            endpoint: 0.0.0.0:4317
+          http:
+            endpoint: 0.0.0.0:4318
+
+    processors:
+      batch:
+      memory_limiter:
+        # 80% of maximum memory up to 2G
+        limit_mib: 1500
+        # 25% of limit up to 2G
+        spike_limit_mib: 512
+        check_interval: 5s
+
+    exporters:
+      clickhouse:
+        endpoint: tcp://${env:INIT_DB_HOST}:9000?dial_timeout=10s
+        database: ${env:INIT_DB_DATABASE}
+        username: ${env:INIT_DB_USERNAME}
+        password: ${env:INIT_DB_PASSWORD}
+        ttl: 730h
+        logs_table_name: otel_logs
+        traces_table_name: otel_traces
+        # Metrics use separate tables by type: otel_metrics_gauge, otel_metrics_sum,
+        # otel_metrics_histogram, otel_metrics_summary, otel_metrics_exponential_histogram
+        timeout: 5s
+        retry_on_failure:
+          enabled: true
+          initial_interval: 5s
+          max_interval: 30s
+          max_elapsed_time: 300s
+
+    service:
+      pipelines:
+        logs:
+          receivers: [otlp]
+          processors: [batch]
+          exporters: [clickhouse]
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [clickhouse]
+        metrics:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [clickhouse]
+---
+# Source: openlit/templates/clickhouse.yml
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app: openlit-db
+    helm.sh/chart: openlit-1.24.0
+    app.kubernetes.io/name: openlit
+    app.kubernetes.io/instance: openlit
+    app.kubernetes.io/version: "1.24.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: openlit
+    app.kubernetes.io/component: database
+  name: openlit-db
+spec:
+  ports:
+  - port: 9000
+    targetPort: 9000
+    name: clickhouse
+  - port: 8123
+    targetPort: 8123
+    name: http
+  type: ClusterIP
+  selector:
+    app: openlit-db
+    app.kubernetes.io/name: openlit
+    app.kubernetes.io/instance: openlit
+    app.kubernetes.io/component: database
+---
+# Source: openlit/templates/client.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: openlit
+  labels:
+    app: openlit
+    helm.sh/chart: openlit-1.24.0
+    app.kubernetes.io/name: openlit
+    app.kubernetes.io/instance: openlit
+    app.kubernetes.io/version: "1.24.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: openlit
+    app.kubernetes.io/component: openlit
+spec:
+  type: LoadBalancer
+  ports:
+    - name: openlit
+      port: 3000
+      targetPort: 3000
+    - name: otel-otlp
+      port: 4317
+      targetPort: 4317
+    - name: otel-http
+      port: 4318
+      targetPort: 4318
+  selector:
+    app: openlit
+    app.kubernetes.io/name: openlit
+    app.kubernetes.io/instance: openlit
+    app.kubernetes.io/component: openlit
+  sessionAffinity: None
+---
+# Source: openlit/templates/clickhouse.yml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app: openlit-db
+    helm.sh/chart: openlit-1.24.0
+    app.kubernetes.io/name: openlit
+    app.kubernetes.io/instance: openlit
+    app.kubernetes.io/version: "1.24.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: openlit
+    app.kubernetes.io/component: database
+  name: openlit-db
+  namespace: openlit
+spec:
+  serviceName: openlit-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openlit-db
+      app.kubernetes.io/name: openlit
+      app.kubernetes.io/instance: openlit
+      app.kubernetes.io/component: database
+  template:
+    metadata:
+      labels:
+        app: openlit-db
+        helm.sh/chart: openlit-1.24.0
+        app.kubernetes.io/name: openlit
+        app.kubernetes.io/instance: openlit
+        app.kubernetes.io/version: "1.24.0"
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: openlit
+        app.kubernetes.io/component: database
+    spec:
+      terminationGracePeriodSeconds: 10
+      securityContext:
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+      containers:
+      - name: clickhouse
+        image: "clickhouse/clickhouse-server:24.4.1"
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+              - ALL
+          readOnlyRootFilesystem: false
+        ports:
+        - containerPort: 9000
+        - containerPort: 8123
+        env:
+        - name: CLICKHOUSE_PASSWORD
+          value: "OPENLIT"
+        - name: CLICKHOUSE_USER
+          value: "default"
+        # Native ClickHouse DB bootstrap (image feature). The OpenLIT app and
+        # OTel collector still create/verify the schema and tables on startup.
+        - name: CLICKHOUSE_DATABASE
+          value: "openlit"
+        livenessProbe:
+          httpGet:
+            path: /ping
+            port: 8123
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ping
+            port: 8123
+          initialDelaySeconds: 10
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        resources:
+            limits:
+              cpu: 2000m
+              memory: 16Gi
+            requests:
+              cpu: 500m
+              memory: 4Gi
+        volumeMounts:
+        - name: openlit-db-storage
+          mountPath: /var/lib/clickhouse
+  volumeClaimTemplates:
+  - metadata:
+      name: openlit-db-storage
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 10Gi
+---
+# Source: openlit/templates/client.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  labels:
+    app: openlit
+    helm.sh/chart: openlit-1.24.0
+    app.kubernetes.io/name: openlit
+    app.kubernetes.io/instance: openlit
+    app.kubernetes.io/version: "1.24.0"
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: openlit
+    app.kubernetes.io/component: openlit
+  name: openlit
+  namespace: openlit
+spec:
+  serviceName: openlit
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openlit
+      app.kubernetes.io/name: openlit
+      app.kubernetes.io/instance: openlit
+    # app.kubernetes.io/component: openlit
+  template:
+    metadata:
+      labels:
+        app: openlit
+        helm.sh/chart: openlit-1.24.0
+        app.kubernetes.io/name: openlit
+        app.kubernetes.io/instance: openlit
+        app.kubernetes.io/version: "1.24.0"
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/part-of: openlit
+        app.kubernetes.io/component: openlit
+    spec:
+      initContainers:
+      - name: wait-for-clickhouse
+        image: busybox:1.35
+        command: ['sh', '-c']
+        args:
+        - |
+          echo "Waiting for ClickHouse to be ready..."
+          until nc -z openlit-db.openlit.svc.cluster.local 8123; do
+            echo "ClickHouse not ready, waiting..."
+            sleep 5
+          done
+          echo "ClickHouse is ready!"
+
+          # Also check if ClickHouse HTTP interface is responding
+          until wget --quiet --tries=1 --timeout=3 --spider http://openlit-db.openlit.svc.cluster.local:8123/ping || [ $? -eq 4 ]; do
+            echo "ClickHouse HTTP interface not ready, waiting..."
+            sleep 5
+          done
+          echo "ClickHouse HTTP interface is ready!"
+      containers:
+      - name: openlit
+        image: "ghcr.io/openlit/openlit:1.24.0"
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+              - ALL
+          readOnlyRootFilesystem: false
+        ports:
+          - containerPort: 3000
+            name: http
+          - containerPort: 4317
+            name: otlp-grpc
+          - containerPort: 4318
+            name: otlp-http
+        env:
+          # entrypoint.sh binds via DOCKER_PORT (falls back to 3000). Keep PORT
+          # and DOCKER_PORT in sync with the service port (matches docker-compose).
+          - name: PORT
+            value: "3000"
+          - name: DOCKER_PORT
+            value: "3000"
+          - name: HOSTNAME
+            value: "0.0.0.0"
+          - name: TELEMETRY_ENABLED
+            value: "true"
+          - name: INIT_DB_HOST
+            value: "openlit-db.openlit.svc.cluster.local"
+          - name: INIT_DB_PORT
+            value: "8123"
+          - name: INIT_DB_DATABASE
+            value: "openlit"
+          - name: SQLITE_DATABASE_URL
+            value: "file:/app/client/data/data.db"
+          - name: INIT_DB_USERNAME
+            value: "default"
+          - name: INIT_DB_PASSWORD
+            value: "OPENLIT"
+          - name: OPAMP_ENVIRONMENT
+            value: "production"
+          - name: OPAMP_CERTS_DIR
+            value: "/app/opamp/certs"
+          - name: OPAMP_TLS_INSECURE_SKIP_VERIFY
+            value: "true"
+          - name: OPAMP_TLS_REQUIRE_CLIENT_CERT
+            value: "false"
+          - name: OPAMP_TLS_MIN_VERSION
+            value: "1.2"
+          - name: OPAMP_TLS_MAX_VERSION
+            value: "1.3"
+          - name: OPAMP_LOG_LEVEL
+            value: "info"
+        livenessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 60
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /
+            port: http
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        resources:
+          limits:
+            cpu: 2000m
+            memory: 4Gi
+          requests:
+            cpu: 500m
+            memory: 1Gi
+        volumeMounts:
+          - name: openlit-data
+            mountPath: /app/client/data
+          - name: otel-config
+            mountPath: /etc/otel
+          - name: otel-collector-config
+            mountPath: /etc/otel/otel-collector-config.yaml
+            subPath: otel-collector-config.yaml
+      volumes:
+        - name: otel-config
+          emptyDir: {}
+        - name: otel-collector-config
+          configMap:
+            name: openlit-otel-config
+  volumeClaimTemplates:
+  - metadata:
+      name: openlit-data
+    spec:
+      accessModes: [ "ReadWriteOnce" ]
+      resources:
+        requests:
+          storage: 5Gi

@@ -1,0 +1,16 @@
+#!/bin/bash
+# Helm post-renderer: pipes Helm output through kustomize to inject
+# the ClickHouse log-retention ConfigMap and volume mount.
+#
+# Usage:
+#   helm upgrade openlit openlit/openlit -n openlit \
+#     -f ../openlit-values.yaml \
+#     --post-renderer ./kustomize-render
+
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+cat > "${SCRIPT_DIR}/all.yaml"
+
+oc kustomize "${SCRIPT_DIR}"
