@@ -210,3 +210,4 @@ __marimo__/
 ignore/
 
 metric-generator/openshift/storage-secret.yaml
+tmp.yaml

@@ -26,7 +26,15 @@ oc adm policy add-scc-to-user anyuid -z default -n openlit
 oc apply -f metric-generator/openshift/helm-repo.yaml
 ```
 
-#### 2. Use OpenShift Web Console to create helm deployment
+#### 2. Deploy OpenLIT via Helm
+```shell
+helm repo add openlit https://openlit.github.io/helm
+helm repo update openlit
+
+helm upgrade --install openlit openlit/openlit -n openlit \
+  -f metric-generator/openshift/openlit-values.yaml \
+  --post-renderer metric-generator/openshift/helm-post-render/kustomize-render
+```
 
 #### 3. Create routes
 ```shell
@@ -79,4 +87,20 @@ oc apply -f metric-generator/openshift/sa.yaml
 oc apply -f metric-generator/openshift/tempo-stack.yaml
 oc apply -f metric-generator/openshift/otel-collector.yaml
 oc apply -f metric-generator/openshift/ui-plugin.yaml
+```
+
+#### 7. Access the OpenLIT UI
+```shell
+echo "https://$(oc get route openlit -n openlit -o jsonpath='{.spec.host}')"
+```
+Login with the default credentials:
+- **Email**: `user@openlit.io`
+- **Password**: `openlituser`
+
+#### 8. (Optional) Truncate ClickHouse system logs
+The Helm deployment includes a TTL policy that automatically prunes system log tables over time. If you need to clear accumulated log data immediately (e.g. after a fresh install over an existing volume, or to free memory on a struggling ClickHouse instance), run the one-time truncation job:
+```shell
+oc apply -f metric-generator/openshift/clickhouse-log-truncate-job.yaml
+oc wait --for=condition=complete job/clickhouse-log-truncate -n openlit --timeout=60s
+oc delete job clickhouse-log-truncate -n openlit
 ```

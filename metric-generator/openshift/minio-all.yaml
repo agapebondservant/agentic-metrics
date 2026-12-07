@@ -89,7 +89,7 @@ spec:
               subPath: minio
           terminationMessagePolicy: File
           image: >-
-            quay.io/minio/minio:latest
+            docker.io/pgsty/silo:latest
           args:
             - server
             - /data
@@ -170,7 +170,7 @@ spec:
     spec:
       containers:
       - name: mc
-        image: minio/mc:latest
+        image: docker.io/pgsty/mc:latest
         command:
         - /bin/sh
         - -c
